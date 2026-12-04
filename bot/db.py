@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS orders (
     delivery_price INTEGER NOT NULL,
     total          INTEGER NOT NULL,
     status         TEXT    NOT NULL DEFAULT 'new',
+    payment        TEXT    NOT NULL DEFAULT 'unpaid', -- unpaid | claimed | paid
     created_at     TEXT    NOT NULL,
     updated_at     TEXT    NOT NULL
 );
@@ -95,6 +96,13 @@ class Database:
         await self._conn.execute("PRAGMA journal_mode=WAL")
         await self._conn.execute("PRAGMA foreign_keys=ON")
         await self._conn.executescript(SCHEMA)
+        await self._migrate()
+
+    async def _migrate(self) -> None:
+        """Добавляет колонки, появившиеся после первого запуска (базы старых версий)."""
+        columns = {row["name"] for row in await self._fetchall("PRAGMA table_info(orders)")}
+        if "payment" not in columns:
+            await self.conn.execute("ALTER TABLE orders ADD COLUMN payment TEXT NOT NULL DEFAULT 'unpaid'")
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -259,6 +267,11 @@ class Database:
             )
         return await self._fetchall("SELECT * FROM orders ORDER BY id DESC LIMIT ?", (limit,))
 
+    async def unpaid_orders(self, limit: int = 10) -> list[aiosqlite.Row]:
+        return await self._fetchall(
+            "SELECT * FROM orders WHERE payment != 'paid' AND status != 'cancelled' ORDER BY id DESC LIMIT ?", (limit,)
+        )
+
     async def all_orders(self) -> list[aiosqlite.Row]:
         return await self._fetchall("SELECT * FROM orders ORDER BY id")
 
@@ -278,6 +291,17 @@ class Database:
         params: tuple = (status, dt_to_str(now), order_id, status)
         if only_from:
             sql += " AND status = ?"
+            params += (only_from,)
+        cur = await self._write(sql, params)
+        return cur.rowcount > 0
+
+    async def set_payment(self, order_id: int, payment: str, now: datetime, only_from: str | None = None) -> bool:
+        if payment not in {"unpaid", "claimed", "paid"}:
+            raise ValueError(payment)
+        sql = "UPDATE orders SET payment = ?, updated_at = ? WHERE id = ? AND payment != ?"
+        params: tuple = (payment, dt_to_str(now), order_id, payment)
+        if only_from:
+            sql += " AND payment = ?"
             params += (only_from,)
         cur = await self._write(sql, params)
         return cur.rowcount > 0

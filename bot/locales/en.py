@@ -129,6 +129,7 @@ EN = {
     "<b>Заказы</b>\n"
     "/orders — последние 10\n"
     "/orders new|confirmed|shipped|done|cancelled — по статусу\n"
+    "/orders unpaid — неоплаченные (оплата Kaspi)\n"
     "/order ID — карточка заказа\n"
     "/export — все заказы в CSV (Excel)\n"
     "/stats — продажи и топ товаров":
@@ -140,6 +141,7 @@ EN = {
         "<b>Orders</b>\n"
         "/orders — last 10\n"
         "/orders new|confirmed|shipped|done|cancelled — by status\n"
+        "/orders unpaid — unpaid orders (Kaspi payment)\n"
         "/order ID — order card\n"
         "/export — all orders as CSV (Excel)\n"
         "/stats — sales and top products",
@@ -207,4 +209,48 @@ EN = {
     "Статус уже установлен": "This status is already set",
     "Заказ не найден": "Order not found",
     "Статус: {status}": "Status: {status}",
+
+    # Оплата Kaspi
+    "Оплата": "Payment",
+    "⏳ не оплачен": "⏳ not paid",
+    "🕓 клиент отметил оплату — сверьте с Kaspi Pay": "🕓 customer marked as paid — check Kaspi Pay",
+    "✅ оплачен": "✅ paid",
+    "Не оплачен": "Not paid",
+    "Клиент отметил оплату": "Customer marked as paid",
+    "Оплачен": "Paid",
+    "💳 ожидает оплаты": "💳 awaiting payment",
+    "🕓 оплата проверяется": "🕓 payment being checked",
+    "💳 Kaspi: {payment}": "💳 Kaspi: {payment}",
+    "💳 Оплатить в Kaspi": "💳 Pay with Kaspi",
+    "✅ Я оплатил(а)": "✅ I've paid",
+    "💳 Оплатить заказ #{id}": "💳 Pay for order #{id}",
+    "💰 Оплата получена": "💰 Payment received",
+    "↩️ Снять отметку об оплате": "↩️ Unmark payment",
+    "💳 <b>Оплата заказа #{id} через Kaspi</b>\n\n"
+    "Сумма к оплате: <b>{sum}</b>\n\n"
+    "1. Нажмите «💳 Оплатить в Kaspi» — откроется приложение Kaspi.kz.\n"
+    "2. Введите сумму <b>{sum}</b>, в сообщении продавцу напишите «Заказ #{id}».\n"
+    "3. Вернитесь сюда и нажмите «✅ Я оплатил(а)» — продавец сверит поступление и подтвердит.":
+        "💳 <b>Pay for order #{id} with Kaspi</b>\n\n"
+        "Amount due: <b>{sum}</b>\n\n"
+        "1. Tap “💳 Pay with Kaspi” to open the Kaspi.kz app.\n"
+        "2. Enter <b>{sum}</b> and write “Order #{id}” in the message to the seller.\n"
+        "3. Come back and tap “✅ I've paid” — the seller will check the transfer and confirm.",
+    "🧪 В демо платить не нужно. В настоящем магазине здесь кнопка «💳 Оплатить в Kaspi»: она открывает "
+    "приложение Kaspi.kz, и деньги сразу приходят продавцу. Нажмите «✅ Я оплатил(а)», чтобы увидеть, что будет дальше.":
+        "🧪 No payment needed in the demo. In a real shop there is a “💳 Pay with Kaspi” button here: it opens "
+        "the Kaspi.kz app and the money goes straight to the seller. Tap “✅ I've paid” to see what happens next.",
+    "Этот заказ оплачивать не нужно": "This order doesn't need payment",
+    "Заказ отменён или не найден": "Order cancelled or not found",
+    "Оплата по этому заказу уже отмечена": "Payment for this order is already marked",
+    "🙏 Спасибо! Продавец сверит поступление в Kaspi и подтвердит оплату заказа #{id} — вам придёт сообщение.":
+        "🙏 Thank you! The seller will check the Kaspi transfer and confirm payment for order #{id} — you'll get a message.",
+    "💳 Клиент отметил оплату заказа #{id} — {sum}.\n"
+    "Проверьте поступление в Kaspi Pay и нажмите «💰 Оплата получена» в карточке заказа (/order {id}).":
+        "💳 The customer marked order #{id} as paid — {sum}.\n"
+        "Check the transfer in Kaspi Pay and tap “💰 Payment received” on the order card (/order {id}).",
+    "Уже отмечено": "Already marked",
+    "Оплата отмечена": "Payment marked",
+    "✅ Оплата заказа #{id} получена. Спасибо!": "✅ Payment for order #{id} received. Thank you!",
+    "Отметка об оплате снята": "Payment mark removed",
 }

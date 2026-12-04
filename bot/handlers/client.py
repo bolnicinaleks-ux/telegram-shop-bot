@@ -21,6 +21,7 @@ from bot.utils import (
     items_lines,
     normalize_phone,
     now_local,
+    PAYMENT_CLIENT,
     order_short,
     product_caption,
     totals_lines,
@@ -33,6 +34,11 @@ DEMO_NOTE = _(
     "которую видит владелец, и сможете сами менять статус заказа."
 )
 DEMO_PAYMENT = _("🧪 Это демо-заказ — оплачивать ничего не нужно.")
+
+DEMO_PAY_NOTE = _(
+    "🧪 В демо платить не нужно. В настоящем магазине здесь кнопка «💳 Оплатить в Kaspi»: она открывает "
+    "приложение Kaspi.kz, и деньги сразу приходят продавцу. Нажмите «✅ Я оплатил(а)», чтобы увидеть, что будет дальше."
+)
 
 EMPTY_CART_KB = InlineKeyboardMarkup(
     inline_keyboard=[[InlineKeyboardButton(text=kb.BTN_CATALOG, callback_data=kb.MenuCb(to="cats").pack())]]
@@ -104,8 +110,26 @@ async def _my_orders_view(db: Database, cfg: Config, user_id: int) -> tuple[str,
     blocks = []
     for o in orders:
         items = await db.order_items(o["id"])
-        blocks.append(order_short(o, cfg) + "\n" + escape(", ".join(f"{i['name']} × {i['qty']}" for i in items)))
-    return _("<b>Ваши заказы</b>") + "\n\n" + "\n\n".join(blocks), kb.my_orders_kb(orders)
+        block = order_short(o, cfg) + "\n" + escape(", ".join(f"{i['name']} × {i['qty']}" for i in items))
+        if cfg.kaspi_enabled and o["status"] != "cancelled":
+            block += "\n" + PAYMENT_CLIENT[o["payment"]]
+        blocks.append(block)
+    return _("<b>Ваши заказы</b>") + "\n\n" + "\n\n".join(blocks), kb.my_orders_kb(orders, cfg.kaspi_enabled)
+
+
+async def _send_payment(message: Message, cfg: Config, order) -> None:
+    """Инструкция по оплате: ссылка Kaspi Pay (сумму клиент вводит сам) и кнопка «Я оплатил(а)»."""
+    text = _(
+        "💳 <b>Оплата заказа #{id} через Kaspi</b>\n\n"
+        "Сумма к оплате: <b>{sum}</b>\n\n"
+        "1. Нажмите «💳 Оплатить в Kaspi» — откроется приложение Kaspi.kz.\n"
+        "2. Введите сумму <b>{sum}</b>, в сообщении продавцу напишите «Заказ #{id}».\n"
+        "3. Вернитесь сюда и нажмите «✅ Я оплатил(а)» — продавец сверит поступление и подтвердит.",
+        id=order["id"], sum=fmt_price(order["total"], cfg.currency),
+    )
+    if cfg.demo_mode:
+        text += "\n\n" + DEMO_PAY_NOTE
+    await message.answer(text, reply_markup=kb.payment_kb(order["id"], None if cfg.demo_mode else cfg.kaspi_pay_url))
 
 
 async def _checkout_problem(db: Database, cfg: Config, user_id: int) -> str | None:
@@ -435,6 +459,8 @@ async def place_order(cb: CallbackQuery, state: FSMContext, db: Database, cfg: C
     await cb.answer()
     order = await db.get_order(order_id)
     await deliver_order(bot, db, cfg, order)
+    if cfg.kaspi_enabled:
+        await _send_payment(cb.message, cfg, order)
     if cfg.demo_mode and user.id not in cfg.order_targets:
         await cb.message.answer(_("👀 <b>Так заказ увидит владелец</b> — кнопки статуса работают:"))
         await send_order_card(bot, db, cfg, order, user.id)
@@ -477,6 +503,52 @@ async def my_order_cancel_yes(
     await cb.answer()
     await refresh_order_cards(bot, db, cfg, await db.get_order(order["id"]))
     await notify_admins(bot, cfg, _("❌ Клиент отменил заказ #{id}", id=order["id"]))
+
+
+# --- Оплата Kaspi ---
+
+async def _own_payable_order(db: Database, cfg: Config, user_id: int, order_id: int):
+    order = await db.get_order(order_id)
+    if not cfg.kaspi_enabled or order is None or order["user_id"] != user_id or order["status"] == "cancelled":
+        return None
+    return order
+
+
+@router.callback_query(kb.PayCb.filter(F.a == "show"))
+async def pay_show(cb: CallbackQuery, callback_data: kb.PayCb, db: Database, cfg: Config) -> None:
+    order = await _own_payable_order(db, cfg, cb.from_user.id, callback_data.id)
+    if order is None or order["payment"] != "unpaid":
+        await cb.answer(_("Этот заказ оплачивать не нужно"), show_alert=True)
+        return
+    await cb.answer()
+    await _send_payment(cb.message, cfg, order)
+
+
+@router.callback_query(kb.PayCb.filter(F.a == "claim"))
+async def pay_claim(cb: CallbackQuery, callback_data: kb.PayCb, db: Database, cfg: Config, bot: Bot) -> None:
+    order = await _own_payable_order(db, cfg, cb.from_user.id, callback_data.id)
+    if order is None:
+        await cb.answer(_("Заказ отменён или не найден"), show_alert=True)
+        return
+    if not await db.set_payment(order["id"], "claimed", now_local(cfg), only_from="unpaid"):
+        await cb.answer(_("Оплата по этому заказу уже отмечена"), show_alert=True)
+        return
+    await cb.answer()
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    await cb.message.answer(
+        _("🙏 Спасибо! Продавец сверит поступление в Kaspi и подтвердит оплату заказа #{id} — вам придёт сообщение.",
+          id=order["id"])
+    )
+    order = await db.get_order(order["id"])
+    await refresh_order_cards(bot, db, cfg, order)
+    await notify_admins(bot, cfg, _(
+        "💳 Клиент отметил оплату заказа #{id} — {sum}.\n"
+        "Проверьте поступление в Kaspi Pay и нажмите «💰 Оплата получена» в карточке заказа (/order {id}).",
+        id=order["id"], sum=fmt_price(order["total"], cfg.currency),
+    ))
 
 
 @router.callback_query(kb.MyOrderCb.filter(F.a == "back"))

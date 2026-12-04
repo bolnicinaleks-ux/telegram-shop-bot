@@ -120,6 +120,7 @@ async def main() -> None:
         min_order=0,
         max_orders_per_hour=5,
     )
+    await check_migration(tmp)
     db = Database(cfg.db_path)
     await db.connect()
     try:
@@ -127,6 +128,32 @@ async def main() -> None:
     finally:
         await db.close()
     print("\nВСЕ ПРОВЕРКИ ПРОЙДЕНЫ")
+
+
+async def check_migration(tmp: str) -> None:
+    """База прошлой версии (без колонки payment) открывается, старые заказы считаются неоплаченными."""
+    import sqlite3
+
+    path = os.path.join(tmp, "old.db")
+    con = sqlite3.connect(path)
+    con.executescript("""CREATE TABLE orders (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+        username TEXT, full_name TEXT NOT NULL, client_name TEXT NOT NULL, phone TEXT NOT NULL, delivery TEXT NOT NULL,
+        address TEXT, comment TEXT, items_total INTEGER NOT NULL, delivery_price INTEGER NOT NULL,
+        total INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'new', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        INSERT INTO orders (user_id, full_name, client_name, phone, delivery, items_total, delivery_price, total,
+        created_at, updated_at) VALUES (1, 'A', 'A', '+7', 'pickup', 100, 0, 100, '2026-01-01 10:00', '2026-01-01 10:00');""")
+    con.commit()
+    con.close()
+    old = Database(path)
+    await old.connect()
+    try:
+        assert (await old.get_order(1))["payment"] == "unpaid"
+    finally:
+        await old.close()
+    again = Database(path)
+    await again.connect()  # повторный запуск не падает
+    await again.close()
+    print("✔ миграция старой базы: колонка payment")
 
 
 async def scenario(cfg: Config, db: Database) -> None:
@@ -358,6 +385,72 @@ async def scenario(cfg: Config, db: Database) -> None:
     await feed(msg(CLIENT2, "/add"), demo_mode=True)
     assert "Новый товар" not in s.last_text(CLIENT2)
     print("✔ демо-режим: копия карточки владельца, статус только своего заказа, без реквизитов")
+
+    # 11. Оплата по ссылке Kaspi Pay: клиент отмечает оплату, продавец подтверждает
+    kaspi = {"kaspi_pay_url": "https://pay.kaspi.kz/pay/test123"}
+    await feed(msg(CLIENT, "/catalog"), **kaspi)
+    await feed(press(CLIENT, "pc:add:1:1:0", photo=True), **kaspi)
+    await feed(press(CLIENT, "ct:checkout:0"), **kaspi)
+    for text in ("Аня", "+77011234567", "🚶 Самовывоз", "⏭ Пропустить"):
+        await feed(msg(CLIENT, text), **kaspi)
+    await feed(press(CLIENT, "co:place"), **kaspi)
+    kid = (await db.all_orders())[-1]["id"]
+    pay_msg = s.of(SendMessage, chat_id=CLIENT)[-1]
+    assert f"Оплата заказа #{kid} через Kaspi" in pay_msg.text and "27 980 ₸" in pay_msg.text
+    buttons = [b for row in pay_msg.reply_markup.inline_keyboard for b in row]
+    assert buttons[0].url == "https://pay.kaspi.kz/pay/test123" and buttons[1].callback_data == f"pay:claim:{kid}"
+    assert "Kaspi: ⏳ не оплачен" in s.last_text(ADMIN)
+    assert ("💰 Оплата получена", f"pay:paid:{kid}") in s.last_buttons(ADMIN)
+    await feed(msg(CLIENT, "📦 Мои заказы"), **kaspi)
+    assert "ожидает оплаты" in s.last_text(CLIENT)
+    assert (f"💳 Оплатить заказ #{kid}", f"pay:show:{kid}") in s.last_buttons(CLIENT)
+    await feed(press(CLIENT, f"pay:show:{kid}"), **kaspi)
+    assert f"Оплата заказа #{kid}" in s.last_text(CLIENT)
+    await feed(press(CLIENT, f"pay:claim:{kid}"))  # оплата Kaspi выключена
+    assert "отменён или не найден" in s.alerts()[-1]
+    await feed(press(STRANGER, f"pay:claim:{kid}"), **kaspi)
+    assert "отменён или не найден" in s.alerts()[-1]
+    await feed(press(CLIENT, f"pay:claim:{kid}"), **kaspi)
+    assert (await db.get_order(kid))["payment"] == "claimed"
+    assert "Продавец сверит поступление" in s.last_text(CLIENT)
+    assert f"Клиент отметил оплату заказа #{kid} — 27 980 ₸" in s.last_text(ADMIN)
+    assert any("клиент отметил оплату" in c.text for c in s.of(EditMessageText, chat_id=ADMIN)[-2:])
+    await feed(press(CLIENT, f"pay:claim:{kid}"), **kaspi)
+    assert "уже отмечена" in s.alerts()[-1]
+    await feed(press(CLIENT, f"pay:paid:{kid}"), **kaspi)
+    assert s.alerts()[-1] == "Нет доступа"  # клиент сам себе оплату не подтверждает (не демо)
+    await feed(press(ADMIN, f"pay:paid:{kid}"), **kaspi)
+    assert (await db.get_order(kid))["payment"] == "paid"
+    assert s.last_text(CLIENT) == f"✅ Оплата заказа #{kid} получена. Спасибо!"
+    assert "Kaspi: ✅ оплачен" in s.of(EditMessageText, chat_id=ADMIN)[-1].text
+    await feed(msg(ADMIN, "/orders unpaid"), **kaspi)
+    assert f"#{kid} " not in s.last_text(ADMIN)
+    await feed(msg(ADMIN, "/export"), **kaspi)
+    rows = list(csv.reader(io.StringIO(s.of(SendDocument)[-1].document.data.decode("utf-8-sig")), delimiter=";"))
+    assert rows[0][-1] == "Оплата" and rows[-1][-1] == "Оплачен"
+    await feed(press(ADMIN, f"pay:unpaid:{kid}"), **kaspi)
+    assert (await db.get_order(kid))["payment"] == "unpaid" and s.alerts()[-1] == "Отметка об оплате снята"
+    await feed(msg(ADMIN, "/orders unpaid"), **kaspi)
+    assert f"#{kid} " in s.last_text(ADMIN)
+    await feed(press(ADMIN, f"or:{kid}:cancelled"), **kaspi)
+    await feed(press(ADMIN, f"pay:paid:{kid}"), **kaspi)
+    assert "отменён" in s.alerts()[-1]
+    print("✔ оплата Kaspi: ссылка, «Я оплатил(а)», подтверждение продавцом, /orders unpaid, экспорт")
+
+    # 12. Демо-режим без ссылки: кнопка «Я оплатил(а)» работает, продавца в демо изображает сам клиент
+    await feed(press(CLIENT2, "pc:add:1:1:0", photo=True), demo_mode=True)
+    await feed(press(CLIENT2, "ct:checkout:0"), demo_mode=True)
+    for text in ("Борис", "+77771112233", "🚶 Самовывоз", "⏭ Пропустить"):
+        await feed(msg(CLIENT2, text), demo_mode=True)
+    await feed(press(CLIENT2, "co:place"), demo_mode=True)
+    did = (await db.all_orders())[-1]["id"]
+    demo_pay = next(m for m in reversed(s.of(SendMessage, chat_id=CLIENT2)) if "через Kaspi" in m.text)
+    assert "В демо платить не нужно" in demo_pay.text
+    assert all(b.url is None for row in demo_pay.reply_markup.inline_keyboard for b in row)
+    await feed(press(CLIENT2, f"pay:claim:{did}"), demo_mode=True)
+    await feed(press(CLIENT2, f"pay:paid:{did}"), demo_mode=True)
+    assert s.last_text(CLIENT2) == f"✅ Оплата заказа #{did} получена. Спасибо!"
+    print("✔ оплата Kaspi в демо-режиме")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from bot.i18n import _
 from bot.delivery import edit_card, notify_user, refresh_order_cards, send_order_card
 from bot.states import AddProduct, EditPrice
 from bot.utils import (
+    PAYMENT_PLAIN,
     STATUS_PLAIN,
     STATUSES,
     admin_caption,
@@ -36,6 +37,7 @@ HELP = _(
     "<b>Заказы</b>\n"
     "/orders — последние 10\n"
     "/orders new|confirmed|shipped|done|cancelled — по статусу\n"
+    "/orders unpaid — неоплаченные (оплата Kaspi)\n"
     "/order ID — карточка заказа\n"
     "/export — все заказы в CSV (Excel)\n"
     "/stats — продажи и топ товаров"
@@ -266,10 +268,10 @@ async def edit_price(message: Message, state: FSMContext, db: Database, cfg: Con
 @router.message(Command("orders"))
 async def cmd_orders(message: Message, command: CommandObject, db: Database, cfg: Config) -> None:
     status = (command.args or "").strip() or None
-    if status and status not in STATUSES:
-        await message.answer(_("Статусы: {list}", list=", ".join(STATUSES)))
+    if status and status not in STATUSES and status != "unpaid":
+        await message.answer(_("Статусы: {list}", list=", ".join([*STATUSES, "unpaid"])))
         return
-    orders = await db.recent_orders(10, status)
+    orders = await db.unpaid_orders(10) if status == "unpaid" else await db.recent_orders(10, status)
     if not orders:
         await message.answer(_("Заказов нет."))
         return
@@ -295,7 +297,7 @@ async def cmd_export(message: Message, db: Database, cfg: Config) -> None:
     buf = io.StringIO()
     w = csv.writer(buf, delimiter=";")
     w.writerow(["ID", _("Создан"), _("Статус"), _("Клиент"), _("Телефон"), "Telegram", _("Получение"), _("Адрес"),
-                _("Комментарий"), _("Состав"), _("Товары"), _("Доставка"), _("Итого")])
+                _("Комментарий"), _("Состав"), _("Товары"), _("Доставка"), _("Итого"), _("Оплата")])
     for o in orders:
         items = await db.order_items(o["id"])
         w.writerow([
@@ -303,7 +305,7 @@ async def cmd_export(message: Message, db: Database, cfg: Config) -> None:
             f"@{o['username']}" if o["username"] else f"id {o['user_id']}",
             _("Доставка") if o["delivery"] == "delivery" else _("Самовывоз"), o["address"] or "", o["comment"] or "",
             ", ".join(f"{i['name']} × {i['qty']}" for i in items),
-            o["items_total"], o["delivery_price"], o["total"],
+            o["items_total"], o["delivery_price"], o["total"], PAYMENT_PLAIN[o["payment"]],
         ])
     await message.answer_document(
         BufferedInputFile(buf.getvalue().encode("utf-8-sig"), filename=f"orders-{now_local(cfg):%Y%m%d-%H%M}.csv"),
@@ -330,15 +332,41 @@ async def cmd_stats(message: Message, db: Database, cfg: Config) -> None:
     await message.answer("\n".join(lines))
 
 
-# Кнопки статуса работают у админов, у участников рабочей группы и (в демо-режиме) у автора заказа
-@router.callback_query(kb.OrderCb.filter())
-async def change_status(cb: CallbackQuery, callback_data: kb.OrderCb, db: Database, cfg: Config, bot: Bot) -> None:
+def _can_manage_order(cb: CallbackQuery, cfg: Config, order) -> bool:
+    """Админ, участник рабочей группы или (в демо-режиме) автор заказа."""
     in_orders_chat = (
         cfg.orders_chat_id is not None and cb.message is not None and cb.message.chat.id == cfg.orders_chat_id
     )
-    current = await db.get_order(callback_data.id)
-    own_demo = cfg.demo_mode and current is not None and current["user_id"] == cb.from_user.id
-    if cb.from_user.id not in cfg.admin_ids and not in_orders_chat and not own_demo:
+    own_demo = cfg.demo_mode and order is not None and order["user_id"] == cb.from_user.id
+    return cb.from_user.id in cfg.admin_ids or in_orders_chat or own_demo
+
+
+# Продавец сверил поступление в Kaspi Pay и отмечает оплату (или снимает отметку, если ошибся)
+@router.callback_query(kb.PayCb.filter(F.a.in_({"paid", "unpaid"})))
+async def change_payment(cb: CallbackQuery, callback_data: kb.PayCb, db: Database, cfg: Config, bot: Bot) -> None:
+    order = await db.get_order(callback_data.id)
+    if not _can_manage_order(cb, cfg, order):
+        await cb.answer(_("Нет доступа"), show_alert=True)
+        return
+    if order is None or order["status"] == "cancelled":
+        await cb.answer(_("Заказ отменён или не найден"), show_alert=True)
+        return
+    if not await db.set_payment(order["id"], callback_data.a, now_local(cfg)):
+        await cb.answer(_("Уже отмечено"))
+        return
+    order = await db.get_order(order["id"])
+    await refresh_order_cards(bot, db, cfg, order)
+    if order["payment"] == "paid":
+        await cb.answer(_("Оплата отмечена"))
+        await notify_user(bot, order["user_id"], _("✅ Оплата заказа #{id} получена. Спасибо!", id=order["id"]))
+    else:
+        await cb.answer(_("Отметка об оплате снята"))
+
+
+# Кнопки статуса работают у админов, у участников рабочей группы и (в демо-режиме) у автора заказа
+@router.callback_query(kb.OrderCb.filter())
+async def change_status(cb: CallbackQuery, callback_data: kb.OrderCb, db: Database, cfg: Config, bot: Bot) -> None:
+    if not _can_manage_order(cb, cfg, await db.get_order(callback_data.id)):
         await cb.answer(_("Нет доступа"), show_alert=True)
         return
     if callback_data.s not in STATUSES:
