@@ -31,6 +31,17 @@ An online shop inside Telegram — no website needed. The owner manages the cata
 - Creating the order and clearing the cart is one transaction
 - Orders-per-hour limit per client
 
+## Kaspi payment
+
+Kaspi has no open API for small sellers, so the bot can't detect a payment by itself. The flow:
+
+1. The seller copies the link from **Kaspi Pay → Remote payment → “Payment link”** into `KASPI_PAY_URL`.
+2. After ordering, the customer sees the amount and a “💳 Pay with Kaspi” button that opens the Kaspi.kz app. The customer enters the amount, so the bot shows the exact sum and asks to write “Order #N” in the message to the seller.
+3. The customer taps “✅ I've paid”. The seller is notified and the order card shows “🕓 customer marked as paid”.
+4. The seller checks the transfer in Kaspi Pay and taps “💰 Payment received”; the customer gets a confirmation.
+
+Unpaid orders: `/orders unpaid`. `/export` has a “Payment” column. Databases from earlier versions are migrated on start.
+
 ## Demo mode
 
 `DEMO_MODE=1` is for showing the bot to potential clients. Instead of payment details the client sees “no payment needed”, and after ordering gets a copy of the owner's card with working status buttons — for their own order only. Catalog management, admin commands and other people's orders stay inaccessible.
@@ -77,6 +88,7 @@ The catalog is empty at first — send `/add` to the bot from an admin account.
 | `MIN_ORDER` | `0` | Minimum order amount |
 | `MAX_ORDERS_PER_HOUR` | `5` | Orders-per-hour limit per client |
 | `TIMEZONE` | `Asia/Almaty` | Time zone |
+| `KASPI_PAY_URL` | — | Kaspi Pay payment link (empty — off) |
 | `DEMO_MODE` | `0` | Demo mode for showing to clients |
 
 ## Structure

@@ -28,6 +28,12 @@ class Config:
     min_order: int
     max_orders_per_hour: int
     demo_mode: bool = False
+    kaspi_pay_url: str = ""
+
+    @property
+    def kaspi_enabled(self) -> bool:
+        """Оплата через Kaspi в боте: есть ссылка Kaspi Pay или включён демо-режим (там платить не нужно)."""
+        return bool(self.kaspi_pay_url) or self.demo_mode
 
     @property
     def order_targets(self) -> list[int]:
@@ -63,7 +69,10 @@ def load_config() -> Config:
         min_order=int(os.getenv("MIN_ORDER", "0")),
         max_orders_per_hour=int(os.getenv("MAX_ORDERS_PER_HOUR", "5")),
         demo_mode=os.getenv("DEMO_MODE", "0").strip().lower() in ("1", "true", "yes"),
+        kaspi_pay_url=os.getenv("KASPI_PAY_URL", "").strip(),
     )
+    if cfg.kaspi_pay_url and not cfg.kaspi_pay_url.startswith("https://"):
+        raise RuntimeError("KASPI_PAY_URL должен начинаться с https:// (ссылка из Kaspi Pay → Удалённая оплата)")
     if not cfg.admin_ids:
         raise RuntimeError("ADMIN_IDS пуст — некому управлять каталогом")
     return cfg

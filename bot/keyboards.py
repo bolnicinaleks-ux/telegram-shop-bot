@@ -59,6 +59,11 @@ class OrderCb(CallbackData, prefix="or"):
     s: str
 
 
+class PayCb(CallbackData, prefix="pay"):
+    a: str  # show | claim (клиент) | paid | unpaid (продавец)
+    id: int
+
+
 class AdmCatCb(CallbackData, prefix="ac"):
     id: int  # 0 — новая категория
 
@@ -160,14 +165,24 @@ def confirm_kb() -> InlineKeyboardMarkup:
     ])
 
 
-def my_orders_kb(orders) -> InlineKeyboardMarkup | None:
+def my_orders_kb(orders, kaspi: bool = False) -> InlineKeyboardMarkup | None:
     b = InlineKeyboardBuilder()
     for o in orders:
+        if kaspi and o["payment"] == "unpaid" and o["status"] not in ("done", "cancelled"):
+            b.button(text=_("💳 Оплатить заказ #{id}", id=o["id"]), callback_data=PayCb(a="show", id=o["id"]))
         if o["status"] == "new":
             b.button(text=_("❌ Отменить заказ #{id}", id=o["id"]), callback_data=MyOrderCb(a="cancel", id=o["id"]))
     b.adjust(1)
     markup = b.as_markup()
     return markup if markup.inline_keyboard else None
+
+
+def payment_kb(order_id: int, pay_url: str | None) -> InlineKeyboardMarkup:
+    rows = []
+    if pay_url:
+        rows.append([InlineKeyboardButton(text=_("💳 Оплатить в Kaspi"), url=pay_url)])
+    rows.append([_btn(_("✅ Я оплатил(а)"), PayCb(a="claim", id=order_id))])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def my_cancel_confirm_kb(order_id: int) -> InlineKeyboardMarkup:
@@ -179,12 +194,18 @@ def my_cancel_confirm_kb(order_id: int) -> InlineKeyboardMarkup:
 
 # --- Админ ---
 
-def order_status_kb(order_id: int, current: str) -> InlineKeyboardMarkup:
+def order_status_kb(order_id: int, current: str, payment: str | None = None) -> InlineKeyboardMarkup:
+    """Кнопки статуса; payment — состояние оплаты Kaspi (None — оплата в боте выключена)."""
     b = InlineKeyboardBuilder()
     for status in ("confirmed", "shipped", "done", "cancelled"):
         label = STATUSES[status]
         b.button(text=f"• {label} •" if status == current else label, callback_data=OrderCb(id=order_id, s=status))
     b.adjust(2)
+    if payment is not None and current != "cancelled":
+        if payment == "paid":
+            b.row(_btn(_("↩️ Снять отметку об оплате"), PayCb(a="unpaid", id=order_id)))
+        else:
+            b.row(_btn(_("💰 Оплата получена"), PayCb(a="paid", id=order_id)))
     return b.as_markup()
 
 

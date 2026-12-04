@@ -20,6 +20,19 @@ STATUS_PLAIN = {
     "cancelled": _("Отменён"),
 }
 
+# Оплата через Kaspi: клиент жмёт «Я оплатил», продавец сверяет поступление в Kaspi Pay и подтверждает кнопкой
+PAYMENTS = {
+    "unpaid": _("⏳ не оплачен"),
+    "claimed": _("🕓 клиент отметил оплату — сверьте с Kaspi Pay"),
+    "paid": _("✅ оплачен"),
+}
+PAYMENT_PLAIN = {"unpaid": _("Не оплачен"), "claimed": _("Клиент отметил оплату"), "paid": _("Оплачен")}
+PAYMENT_CLIENT = {
+    "unpaid": _("💳 ожидает оплаты"),
+    "claimed": _("🕓 оплата проверяется"),
+    "paid": _("✅ оплачен"),
+}
+
 
 def client_status_text(status: str, delivery: str) -> str | None:
     if status == "shipped":
@@ -136,6 +149,8 @@ def order_card(order, items, cfg: Config) -> str:
     if order["comment"]:
         parts.append(f"💬 {escape(order['comment'])}")
     parts += ["", items_lines(items, cfg), "", totals_lines(order["items_total"], order["delivery_price"], order["delivery"], cfg)]
+    if cfg.kaspi_enabled and order["status"] != "cancelled":
+        parts.append(_("💳 Kaspi: {payment}", payment=PAYMENTS[order["payment"]]))
     return "\n".join(parts)
 
 
